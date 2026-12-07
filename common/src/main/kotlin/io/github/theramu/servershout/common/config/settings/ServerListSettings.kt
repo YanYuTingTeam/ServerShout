@@ -23,11 +23,13 @@ data class ServerListSettings(
     }
 
     fun isAllowed(server: String): Boolean {
-        return when {
-            servers.isEmpty() -> true
-            mode == Mode.WHITELIST -> servers.contains(server)
-            mode == Mode.BLACKLIST -> !servers.contains(server)
-            else -> false
+        if (servers.isEmpty()) return true
+        val matched = servers.any { entry: Any? ->
+            entry == server || (entry is String && entry.startsWith('+') && server.startsWith(entry.substring(1)))
+        }
+        return when (mode) {
+            Mode.WHITELIST -> matched
+            Mode.BLACKLIST -> !matched
         }
     }
 

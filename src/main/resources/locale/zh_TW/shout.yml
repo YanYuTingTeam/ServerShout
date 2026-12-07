@@ -30,6 +30,7 @@ global:
     # blacklist: 黑名單模式，僅禁止列表中的伺服器發送/接收訊息
     mode: blacklist
     # 伺服器列表，在黑名單模式下，以下伺服器無法發送/接收訊息
+    # 名單依代理註冊的伺服器名稱比對，區分大小寫：lobby 僅匹配 lobby，+bedwars 匹配 bedwars、bedwars-01 等，單獨的 + 匹配所有伺服器
     servers:
       - 'login'
 
@@ -69,6 +70,7 @@ channels:
     # 發送者只能在 sender-server-list 列表中的伺服器發送訊息，
     # 接收者只能在 receiver-server-list 列表中的伺服器接收訊息。
     # 如果列表為空，則不限制。
+    # 所有頻道的收發名單都可混用兩種寫法，例如 servers: ['lobby', '+bedwars']
     # mode：
     #   whitelist: 白名單模式，僅允許列表中的伺服器發送/接收訊息
     #   blacklist: 黑名單模式，僅禁止列表中的伺服器發送/接收訊息

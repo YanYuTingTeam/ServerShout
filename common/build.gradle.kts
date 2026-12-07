@@ -3,6 +3,7 @@ dependencies {
     compileOnly("com.mysql:mysql-connector-j:9.2.0")
     compileOnly("org.yaml:snakeyaml:2.0")
     compileOnly("net.luckperms:api:5.4")
+    testImplementation(kotlin("test"))
 }
 
 val templateSource = file("src/main/templates")

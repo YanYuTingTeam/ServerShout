@@ -29,6 +29,7 @@ global:
     # blacklist: Blacklist mode, prohibits servers in the list from sending/receiving messages
     mode: blacklist
     # Server list, in blacklist mode, the following servers cannot send/receive messages
+    # Match proxy server names case-sensitively: lobby is exact, +bedwars matches bedwars and bedwars-01, and + alone matches all servers.
     servers:
       - 'login'
 
@@ -68,6 +69,7 @@ channels:
     # The sender can only send messages from servers in the sender-server-list.
     # The receiver can only receive messages on servers in the receiver-server-list.
     # If the list is empty, there is no restriction.
+    # Any channel can mix exact names and prefixes in either list, e.g. servers: ['lobby', '+bedwars']
     # mode:
     #   whitelist: Whitelist mode, only allows servers in the list to send/receive messages
     #   blacklist: Blacklist mode, prohibits servers in the list from sending/receiving messages
