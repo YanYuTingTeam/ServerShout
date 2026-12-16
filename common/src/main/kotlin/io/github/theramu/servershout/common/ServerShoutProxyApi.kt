@@ -18,6 +18,8 @@ abstract class ServerShoutProxyApi protected constructor() : ServerShoutApi() {
     val shoutChannelService = ShoutChannelService()
     open val useShoutBroadcast = false
 
+    open fun containsSensitiveWord(content: String): Boolean = false
+
     override fun load() {
         super.load()
         loadShoutChannels()

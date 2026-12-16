@@ -34,6 +34,7 @@ class ServerShoutBungeeApi(
         super.onEnable()
         ProxyServer.getInstance().registerChannel("servershout:main")
         ProxyServer.getInstance().registerChannel(SHOUT_MESSAGE_CHANNEL)
+        ProxyServer.getInstance().registerChannel(PluginChannelMessageListener.HORN)
         ProxyServer.getInstance().registerChannel("BungeeCord")
         ProxyServer.getInstance().pluginManager.registerListener(plugin, PlayerEventListener())
         ProxyServer.getInstance().pluginManager.registerListener(plugin, PluginChannelMessageListener())
@@ -47,7 +48,15 @@ class ServerShoutBungeeApi(
         ProxyServer.getInstance().pluginManager.unregisterListeners(plugin)
         ProxyServer.getInstance().pluginManager.unregisterCommands(plugin)
         ProxyServer.getInstance().unregisterChannel(SHOUT_MESSAGE_CHANNEL)
+        ProxyServer.getInstance().unregisterChannel(PluginChannelMessageListener.HORN)
         metrics?.shutdown()
+    }
+
+    override fun containsSensitiveWord(content: String): Boolean {
+        val filter = ProxyServer.getInstance().pluginManager.getPlugin("AerRegexFilter")
+            ?: throw IllegalStateException("AerRegexFilter is not installed")
+        return filter.javaClass.getMethod("containsSensitiveWord", String::class.java)
+            .invoke(filter, content) as Boolean
     }
 
     private fun registerCommands() {

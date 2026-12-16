@@ -15,6 +15,7 @@ import net.kyori.adventure.text.event.ClickEvent
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
 import net.luckperms.api.LuckPermsProvider
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 import java.util.regex.Pattern
 import kotlin.concurrent.withLock
@@ -38,8 +39,12 @@ class ShoutChannelService {
     private val databaseSettings get() = configLoader.databaseSettings
     private val shoutGlobalSettings get() = configLoader.shoutGlobalSettings
     private val channels = mutableListOf<ShoutChannel>()
-    private val messageQueue = Collections.synchronizedList(mutableListOf<ChannelMessage>())
-    private val historyMessages = mutableMapOf<String, ChannelMessage>()
+    enum class Result { SENT, SENSITIVE, EMPTY, COOLDOWN, INSUFFICIENT, BUSY, UNAVAILABLE }
+
+    private class Pending(val message: ChannelMessage, val current: () -> Boolean, val reply: (Result) -> Unit)
+    private val messageQueue = mutableListOf<Pending>()
+    private val sending = mutableSetOf<UUID>()
+    private val historyMessages = ConcurrentHashMap<String, ChannelMessage>()
     private val mutePlayerMap = mutableMapOf<UUID, MutableList<UUID>>()
     private val muteChannelMap = mutableMapOf<UUID, MutableList<String>>()
     private var timerTask: PlatformScheduledTask? = null
@@ -69,8 +74,14 @@ class ShoutChannelService {
 
     fun reset() {
         channels.clear()
-        messageQueue.clear()
-        historyMessages.clear()
+        val cancelled = lock.withLock {
+            val queued = messageQueue.toList()
+            messageQueue.clear()
+            queued.forEach { sending.remove(it.message.sender.uuid) }
+            historyMessages.clear()
+            queued
+        }
+        cancelled.forEach { it.reply(Result.UNAVAILABLE) }
         mutePlayerMap.clear()
         muteChannelMap.clear()
         startTimer()
@@ -81,61 +92,63 @@ class ShoutChannelService {
         muteChannelMap.remove(uuid)
     }
 
+    fun matchesHorn(message: String): Boolean {
+        val channel = getChannel("SHOUT_CHANNEL") ?: return false
+        return channel.enabled && channel.chatPrefix.isNotBlank() && message.startsWith(channel.chatPrefix.trimEnd())
+    }
+
     fun shout(player: PlatformProxyPlayer, message: String): Boolean {
-        if (handelInternalCommand(player, message)) {
-            return true
-        }
-
-        val currentServer = player.currentServer
-        val serverName = currentServer.name
-
-        if (!shoutGlobalSettings.serverList.isAllowed(serverName)) {
-            return false
-        }
-
+        if (handelInternalCommand(player, message)) return true
+        val serverName = player.currentServer.name
+        if (!shoutGlobalSettings.serverList.isAllowed(serverName)) return false
         val channel = channels.find {
-            it.enabled &&
-                    it.senderServerList.isAllowed(serverName) &&
-                    it.hasPermission(player) &&
-                    it.chatPrefix.isNotEmpty() &&
-                    message.startsWith(it.chatPrefix.trimEnd())
+            it.enabled && it.senderServerList.isAllowed(serverName) && it.chatPrefix.isNotBlank() &&
+                    message.startsWith(it.chatPrefix.trimEnd()) && (it.name == "SHOUT_CHANNEL" || it.hasPermission(player))
         } ?: return false
-
-        if (isSending(player)) {
-            player.sendLanguageMessage("message.shout.sending")
+        if (channel.name == "SHOUT_CHANNEL" && (!player.hasPermission("servershout.cmdshout") || !channel.hasPermission(player))) {
+            player.sendLanguageMessage("message.command.no-permission")
             return true
         }
-        pruneHistoryMessages()
-        val coolingMessage = getCoolingMessage(player, channel)
-
-        if (coolingMessage != null) {
-            val remaining = (channel.cooldown - (System.currentTimeMillis() - coolingMessage.timestamp) / 1000)
-            player.sendLanguageMessage("message.shout.cooldown", remaining)
-            return true
-        }
-
         val content = message.removePrefix(channel.chatPrefix.trimEnd()).trimStart()
-
-        val isEmpty = if (channel.hasColorPermission(player)) {
-            ColorUtil.stripColor(content).isEmpty()
-        } else {
-            content.isEmpty()
-        }
-
-        if (isEmpty && !channel.allowEmptyMessage) {
-            player.sendLanguageMessage("message.shout.empty")
-            return true
-        }
-
-        val messageId = UuidUtil.simpleUuid()
-        lock.withLock {
-            messageQueue.add(ChannelMessage(messageId, channel, player, currentServer, content, System.currentTimeMillis()))
-        }
+        enqueue(player, channel, content, { true }) {}
         return true
     }
 
-    private fun isSending(player: PlatformProxyPlayer) = lock.withLock {
-        messageQueue.any { it.sender.uuid == player.uuid }
+    // 只接受当前后端的表单正文, 不经命令解析, 不接受客户端指定的频道或费用.
+    fun submitHorn(player: PlatformProxyPlayer, text: String, current: () -> Boolean, reply: (Result) -> Unit) {
+        val channel = getChannel("SHOUT_CHANNEL")
+        val server = player.currentServer.name
+        if (!current() || channel == null || !channel.enabled || !shoutGlobalSettings.serverList.isAllowed(server)
+            || !channel.senderServerList.isAllowed(server)) return reply(Result.UNAVAILABLE)
+        if (text.length > 50 || text.any { it.isISOControl() || it == '§' || it == '\u2028' || it == '\u2029' })
+            return reply(Result.UNAVAILABLE)
+        if (ColorUtil.stripColor(text).isBlank()) return reply(Result.EMPTY)
+        enqueue(player, channel, text.trim(), current, reply)
+    }
+
+    private fun enqueue(player: PlatformProxyPlayer, channel: ShoutChannel, content: String,
+                        current: () -> Boolean, reply: (Result) -> Unit) {
+        val isEmpty = if (channel.hasColorPermission(player)) ColorUtil.stripColor(content).isEmpty() else content.isEmpty()
+        if (isEmpty && !channel.allowEmptyMessage) {
+            player.sendLanguageMessage("message.shout.empty")
+            return reply(Result.EMPTY)
+        }
+        lock.withLock {
+            if (player.uuid in sending) {
+                player.sendLanguageMessage("message.shout.sending")
+                return reply(Result.BUSY)
+            }
+            pruneHistoryMessages()
+            val cooling = getCoolingMessage(player, channel)
+            if (cooling != null) {
+                val remaining = channel.cooldown - (System.currentTimeMillis() - cooling.timestamp) / 1000
+                player.sendLanguageMessage("message.shout.cooldown", remaining)
+                return reply(Result.COOLDOWN)
+            }
+            val message = ChannelMessage(UuidUtil.simpleUuid(), channel, player, player.currentServer, content, System.currentTimeMillis())
+            sending.add(player.uuid)
+            messageQueue.add(Pending(message, current, reply))
+        }
     }
 
     private fun getCoolingMessage(player: PlatformProxyPlayer, channel: ShoutChannel): ChannelMessage? {
@@ -287,30 +300,31 @@ class ShoutChannelService {
     private fun startTimer() {
         timerTask?.cancel()
         timerTask = platform.scheduler.runAsync({
-            val messagesToProcess = mutableListOf<ChannelMessage>()
-            lock.withLock {
-                messagesToProcess.addAll(messageQueue)
-                messageQueue.clear()
-            }
-
-            // 在锁外处理消息
-            val currentTime = System.currentTimeMillis()
-            for (message in messagesToProcess) {
-                if (currentTime - message.timestamp > 10000) {
-                    if (message.sender.isOnline()) message.sender.sendLanguageMessage("message.shout.failed")
-                    continue
+            val batch = lock.withLock { messageQueue.toList().also { messageQueue.clear() } }
+            for (pending in batch) {
+                val message = pending.message
+                val sender = message.sender
+                val result = try {
+                    if (System.currentTimeMillis() - message.timestamp > 10000 || !pending.current()) Result.UNAVAILABLE
+                    else shoutMessage(message)
+                } catch (e: Exception) {
+                    api.logger.warn("Shout failed: ${e.javaClass.simpleName}")
+                    Result.UNAVAILABLE
+                } finally {
+                    lock.withLock { sending.remove(sender.uuid) }
                 }
                 try {
-                    shoutMessage(message)
+                    pending.reply(result)
+                    if (sender.isOnline() && result == Result.UNAVAILABLE) sender.sendLanguageMessage("message.shout.failed")
+                    if (sender.isOnline() && result == Result.SENSITIVE) sender.sendMessage("§c存在敏感词")
                 } catch (e: Exception) {
-                    if (message.sender.isOnline()) message.sender.sendLanguageMessage("message.shout.failed")
-                    e.printStackTrace()
+                    api.logger.warn("Shout feedback failed: ${e.javaClass.simpleName}")
                 }
             }
         }, 0, 50)
     }
 
-    private fun shoutMessage(channelMessage: ChannelMessage) {
+    private fun shoutMessage(channelMessage: ChannelMessage): Result {
         val sender = channelMessage.sender
         val server = channelMessage.server
         val channel = channelMessage.channel
@@ -330,10 +344,18 @@ class ShoutChannelService {
 
         val channelName = channel.name ?: ""
 
+        val cost = if (isEmpty) channel.tokenCostEmpty else channel.tokenCostFull
+        val token = tokenService.getToken(cost.name)
+        if (channelName == "SHOUT_CHANNEL") {
+            val raw = channelMessage.content
+            val plain = ColorUtil.stripColor(raw)
+            if (api.containsSensitiveWord(raw) || (raw != plain && api.containsSensitiveWord(plain)))
+                return Result.SENSITIVE
+            if (cost.amount > 0 && (!databaseSettings.enabled || token == null)) return Result.UNAVAILABLE
+        }
+
         // 只有数据库启用时才检查余额
         if (databaseSettings.enabled) {
-            val cost = if (isEmpty) channel.tokenCostEmpty else channel.tokenCostFull
-            val token = tokenService.getToken(cost.name)
             // 若 token 不存在则不检查余额
             if (token != null) {
                 val replacedTokenName = shoutGlobalSettings.tokenMap[token.name] ?: token.name
@@ -344,7 +366,7 @@ class ShoutChannelService {
                         balanceService.takeBalance(sender.name, token, cost.amount)
                     } catch (_: ServiceException) {
                         if (sender.isOnline()) sender.sendLanguageMessage("message.shout.token-not-enough", replacedTokenName, cost.amount)
-                        return
+                        return Result.INSUFFICIENT
                     }
                 }
 
@@ -414,6 +436,7 @@ class ShoutChannelService {
                 platform.consoleCommandSender.sendLanguageMessage("message.logging.format-full", channelName, replacedServerName, sender.name, content)
             }
         }
+        return Result.SENT
     }
 
     private fun String.replaceLuckPermsPlaceholders(player: PlatformProxyPlayer): String {

@@ -1,6 +1,8 @@
 package io.github.theramu.servershout.bukkit;
 
 import io.github.theramu.dependencyloader.DependencyLoader;
+import io.github.theramu.servershout.common.model.Token;
+import java.util.UUID;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -54,6 +56,21 @@ public class ServerShoutBukkitPlugin extends JavaPlugin {
         instance = this;
         api = new ServerShoutBukkitApi(this);
         api.onEnable();
+    }
+
+    public void prepareShoutBalance(UUID player, Runnable ready) {
+        Token token = api.getTokenService().getToken("SHOUT");
+        if (token == null) {
+            ready.run();
+            return;
+        }
+        Bukkit.getScheduler().runTaskAsynchronously(this, () -> {
+            try {
+                api.getBalanceService().getBalance(player, token, true);
+            } finally {
+                if (isEnabled()) Bukkit.getScheduler().runTask(this, ready);
+            }
+        });
     }
 
     @Override

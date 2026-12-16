@@ -4,6 +4,10 @@ dependencies {
     compileOnly("org.yaml:snakeyaml:2.0")
     compileOnly("net.luckperms:api:5.4")
     testImplementation(kotlin("test"))
+    testImplementation("org.slf4j:slf4j-api:2.0.16")
+    testImplementation("net.kyori:adventure-api:4.17.0")
+    testImplementation("net.kyori:adventure-text-serializer-legacy:4.17.0")
+    testImplementation("net.luckperms:api:5.4")
 }
 
 val templateSource = file("src/main/templates")
