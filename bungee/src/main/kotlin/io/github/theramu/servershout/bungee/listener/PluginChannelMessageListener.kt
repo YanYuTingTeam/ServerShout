@@ -1,5 +1,6 @@
 package io.github.theramu.servershout.bungee.listener
 
+import io.github.theramu.servershout.common.HornProtocol
 import io.github.theramu.servershout.common.ServerShoutApi
 import io.github.theramu.servershout.common.ServerShoutProxyApi
 import io.github.theramu.servershout.bungee.platform.player.BungeePlatformPlayer
@@ -10,9 +11,6 @@ import net.md_5.bungee.api.plugin.Listener
 import net.md_5.bungee.event.EventHandler
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
-import java.io.ByteArrayOutputStream
-import java.io.DataOutputStream
-import java.io.IOException
 import java.util.*
 
 /**
@@ -22,36 +20,19 @@ import java.util.*
 class PluginChannelMessageListener : Listener {
 
     companion object {
-        const val HORN = "servershout:horn"
+        const val HORN = HornProtocol.CHANNEL
     }
 
     private fun submit(event: PluginMessageEvent) {
         val origin = event.sender as? Server ?: return
         val player = event.receiver as? ProxiedPlayer ?: return
         val current = { player.isConnected && player.server === origin }
-        if (!current() || event.data.size !in 19..169) return
-        try {
-            DataInputStream(ByteArrayInputStream(event.data)).use { input ->
-                if (input.readUnsignedByte() != 1) return
-                val request = UUID(input.readLong(), input.readLong())
-                val text = input.readUTF()
-                if (input.available() != 0 || !current()) return
-                val service = (api as ServerShoutProxyApi).shoutChannelService
-                service.submitHorn(BungeePlatformPlayer(player), text, current) { result ->
-                    if (current()) {
-                        val bytes = ByteArrayOutputStream()
-                        DataOutputStream(bytes).use { out ->
-                            out.writeByte(2)
-                            out.writeLong(request.mostSignificantBits)
-                            out.writeLong(request.leastSignificantBits)
-                            out.writeUTF(result.name)
-                        }
-                        origin.sendData(HORN, bytes.toByteArray())
-                    }
-                }
-            }
-        } catch (_: IOException) {
-            // Ignore incomplete plugin messages.
+        if (!current()) return
+        val request = HornProtocol.read(event.data) ?: return
+        if (!current()) return
+        val service = (api as ServerShoutProxyApi).shoutChannelService
+        service.submitHorn(BungeePlatformPlayer(player), request.text, current) { result ->
+            if (current()) origin.sendData(HORN, HornProtocol.reply(request.id, result))
         }
     }
 

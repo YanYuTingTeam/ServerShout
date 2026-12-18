@@ -1,5 +1,6 @@
 package io.github.theramu.servershout.common.service
 
+import io.github.theramu.servershout.common.HornProtocol
 import io.github.theramu.servershout.common.ServerShoutApi
 import io.github.theramu.servershout.common.ServerShoutProxyApi
 import io.github.theramu.servershout.common.exception.ServiceException
@@ -120,7 +121,7 @@ class ShoutChannelService {
         val server = player.currentServer.name
         if (!current() || channel == null || !channel.enabled || !shoutGlobalSettings.serverList.isAllowed(server)
             || !channel.senderServerList.isAllowed(server)) return reply(Result.UNAVAILABLE)
-        if (text.length > 50 || text.any { it.isISOControl() || it == '§' || it == '\u2028' || it == '\u2029' })
+        if (text.length > HornProtocol.MAX_TEXT_LENGTH || text.any { it.isISOControl() || it == '§' || it == '\u2028' || it == '\u2029' })
             return reply(Result.UNAVAILABLE)
         if (ColorUtil.stripColor(text).isBlank()) return reply(Result.EMPTY)
         enqueue(player, channel, text.trim(), current, reply)
